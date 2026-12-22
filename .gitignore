@@ -7,3 +7,5 @@ local.properties
 .cxx/
 artifacts/
 app/prebuilt/
+# lõi Go tải từ release so-latest của ytextract-go lúc build
+/app/src/main/jniLibs/

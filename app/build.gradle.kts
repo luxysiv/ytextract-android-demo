@@ -1,18 +1,17 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 android {
     namespace = "com.example.ytextractdemo"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.example.ytextractdemo"
         minSdk = 24
-        targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        targetSdk = 36
+        versionCode = 2
+        versionName = "1.1"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
@@ -32,8 +31,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
+    kotlin {
+        compilerOptions {
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        }
     }
 
     externalNativeBuild {
@@ -42,15 +43,10 @@ android {
             version = "3.22.1"
         }
     }
-
-    packaging {
-        jniLibs {
-            useLegacyPackaging = true
-            pickFirsts += listOf("**/libytextract.so")
-        }
-    }
 }
 
 dependencies {
-    // no external libs
+    // org.json thật cho unit test JVM (android.jar chỉ có stub org.json).
+    testImplementation("org.json:json:20250517")
+    testImplementation("junit:junit:4.13.2")
 }

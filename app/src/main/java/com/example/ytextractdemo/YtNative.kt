@@ -1,14 +1,16 @@
 package com.example.ytextractdemo
 
 object YtNative {
-    init {
-        // Nạp thư viện Go trước để JNI wrapper có thể resolve symbol lúc runtime.
+    /** Lỗi nạp libytextract.so / libytextract_jni.so, để UI báo rõ thay vì im lặng. */
+    val loadError: String? by lazy {
         try {
+            // Nạp lõi Go trước để JNI wrapper resolve YtExtract/YtFree lúc runtime.
             System.loadLibrary("ytextract")
-        } catch (_: Throwable) {
-            // fallback: trên một số trường hợp loader vẫn tìm được qua dependency bình thường
+            System.loadLibrary("ytextract_jni")
+            null
+        } catch (t: Throwable) {
+            "${t.javaClass.simpleName}: ${t.message}"
         }
-        System.loadLibrary("ytextract_jni")
     }
 
     external fun extract(urlOrId: String): String

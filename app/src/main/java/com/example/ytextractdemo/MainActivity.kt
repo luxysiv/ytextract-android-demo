@@ -1,6 +1,8 @@
 package com.example.ytextractdemo
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
@@ -14,6 +16,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.Spinner
 import android.widget.TextView
+import android.widget.Toast
 import android.widget.VideoView
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -29,6 +32,7 @@ class MainActivity : Activity() {
     private var selectedStream: JSONObject? = null
     private var selectedCaption: JSONObject? = null
     private var audioPlayer: MediaPlayer? = null
+    private var rawJson: String = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,29 +41,47 @@ class MainActivity : Activity() {
         val input = findViewById<EditText>(R.id.inputUrl)
         val btn = findViewById<Button>(R.id.btnExtract)
         val btnPlay = findViewById<Button>(R.id.btnPlay)
+        val btnTestStream = findViewById<Button>(R.id.btnTestStream)
+        val btnCopyJson = findViewById<Button>(R.id.btnCopyJson)
         val out = findViewById<TextView>(R.id.output)
         val outFormats = findViewById<TextView>(R.id.formats)
+        val outRawJson = findViewById<TextView>(R.id.rawJson)
         val videoView = findViewById<VideoView>(R.id.videoView)
         val qualitySpinner = findViewById<Spinner>(R.id.qualitySpinner)
         val captionSpinner = findViewById<Spinner>(R.id.captionSpinner)
 
         input.setText("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
 
+        YtNative.loadError?.let { err ->
+            out.text = "KHÔNG NẠP ĐƯỢC .so:\n$err\n\nKiểm tra APK có libytextract.so cho ABI của thiết bị không."
+        }
+
         btn.setOnClickListener {
             val url = input.text.toString().trim()
             if (url.isEmpty()) return@setOnClickListener
             btn.isEnabled = false
             btnPlay.isEnabled = false
+            btnTestStream.isEnabled = false
+            btnCopyJson.isEnabled = false
             out.text = "Extracting..."
             outFormats.text = ""
+            outRawJson.text = ""
+            rawJson = ""
+            val t0 = System.currentTimeMillis()
             executor.execute {
-                val result = try {
-                    YtNative.extract(url)
-                } catch (t: Throwable) {
-                    "{\"error\":\"${t.javaClass.simpleName}: ${t.message}\"}"
+                val result = if (YtNative.loadError != null) {
+                    "{\"error\":\"load: ${YtNative.loadError}\"}"
+                } else {
+                    try {
+                        YtNative.extract(url)
+                    } catch (t: Throwable) {
+                        "{\"error\":\"${t.javaClass.simpleName}: ${t.message}\"}"
+                    }
                 }
+                val elapsed = System.currentTimeMillis() - t0
                 mainHandler.post {
-                    handleExtractResult(result, out, outFormats, qualitySpinner, captionSpinner, btnPlay)
+                    handleExtractResult(result, elapsed, out, outFormats, outRawJson,
+                        qualitySpinner, captionSpinner, btnPlay, btnTestStream, btnCopyJson)
                     btn.isEnabled = true
                 }
             }
@@ -68,8 +90,12 @@ class MainActivity : Activity() {
         qualitySpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 selectedStream = streams.getOrNull(position)
+                btnTestStream.isEnabled = selectedStream?.optString("url")?.isNotEmpty() == true
             }
-            override fun onNothingSelected(parent: AdapterView<*>?) { selectedStream = null }
+            override fun onNothingSelected(parent: AdapterView<*>?) {
+                selectedStream = null
+                btnTestStream.isEnabled = false
+            }
         }
         captionSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
@@ -82,147 +108,99 @@ class MainActivity : Activity() {
             val stream = selectedStream ?: return@setOnClickListener
             playStream(stream, selectedCaption, videoView, out)
         }
+
+        btnTestStream.setOnClickListener {
+            val stream = selectedStream ?: return@setOnClickListener
+            val target = stream.optString("url")
+            out.append("\n\nĐang kiểm tra Range / cpn...")
+            btnTestStream.isEnabled = false
+            executor.execute {
+                val report = try {
+                    StreamProbe.check(target)
+                } catch (t: Throwable) {
+                    "Probe error: ${t.javaClass.simpleName}: ${t.message}"
+                }
+                mainHandler.post {
+                    out.append("\n\n$report")
+                    btnTestStream.isEnabled = true
+                }
+            }
+        }
+
+        btnCopyJson.setOnClickListener {
+            if (rawJson.isEmpty()) return@setOnClickListener
+            val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("ytextract json", rawJson))
+            Toast.makeText(this, "Đã copy JSON", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun handleExtractResult(
         json: String,
+        elapsedMs: Long,
         out: TextView,
         outFormats: TextView,
+        outRawJson: TextView,
         qualitySpinner: Spinner,
         captionSpinner: Spinner,
-        btnPlay: Button
+        btnPlay: Button,
+        btnTestStream: Button,
+        btnCopyJson: Button
     ) {
+        rawJson = json
+        outRawJson.text = json
+        btnCopyJson.isEnabled = true
         try {
             val obj = JSONObject(json)
             if (obj.has("error")) {
-                out.text = "ERROR:\n${obj.optString("error")}"
+                out.text = "ERROR (${elapsedMs}ms):\n${obj.optString("error")}"
                 outFormats.text = json.take(4000)
                 streams = emptyList(); captions = emptyList()
                 bindSpinners(qualitySpinner, captionSpinner)
                 btnPlay.isEnabled = false
+                btnTestStream.isEnabled = false
                 return
             }
-            val sb = StringBuilder()
-            sb.appendLine("Title: ${obj.optString("title")}")
-            sb.appendLine("VideoId: ${obj.optString("videoId")}")
-            sb.appendLine("Author: ${obj.optString("author")}")
-            sb.appendLine("Duration: ${obj.optLong("durationSec")}s")
-            sb.appendLine("Live: ${obj.optBoolean("isLive")}")
-            val hls = obj.optString("hlsManifestUrl")
-            val dash = obj.optString("dashManifestUrl")
-            if (hls.isNotEmpty()) sb.appendLine("HLS: ${hls.take(140)}")
-            if (dash.isNotEmpty()) sb.appendLine("DASH: ${dash.take(140)}")
-            val arr = obj.optJSONArray("streams")
-            val capArr = obj.optJSONArray("captions")
-            val count = arr?.length() ?: 0
-            sb.appendLine("Streams: $count  Captions: ${capArr?.length() ?: 0}")
-            if (count == 0) sb.appendLine("(Không có stream URL trực tiếp. Có thể video bị hạn chế/YouTube thay đổi; nếu có HLS sẽ thêm vào danh sách phát.)")
-            out.text = sb.toString()
+            val summary = ExtractDiagnostics.summarize(json)
+            out.text = "Extracted in ${elapsedMs}ms\n" + summary.report
 
             val list = StringBuilder()
-            val parsed = mutableListOf<JSONObject>()
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    val s = arr.optJSONObject(i) ?: continue
-                    parsed.add(s)
-                    val itag = s.optInt("itag")
-                    val q = s.optString("qualityLabel").ifEmpty { s.optString("audioQuality") }
-                    val mime = s.optString("mimeType")
-                    val v = s.optBoolean("isVideo")
-                    val a = s.optBoolean("isAudio")
-                    val mux = s.optBoolean("isMuxed")
-                    val br = s.optInt("bitrate")
-                    val h = s.optInt("height")
-                    val url = s.optString("url")
-                    list.appendLine("#${i + 1} itag=$itag q=$q h=${h} br=$br mux=$mux v=$v a=$a")
-                    list.appendLine("  mime=$mime")
-                    list.appendLine("  url=${url.take(140)}")
-                }
-            }
-            // Add HLS/DASH as fallback playable options when no direct streams
-            if (hls.isNotEmpty()) {
-                val s = JSONObject()
-                s.put("itag", 0)
-                s.put("url", hls)
-                s.put("mimeType", "application/x-mpegURL")
-                s.put("qualityLabel", "HLS manifest")
-                s.put("isVideo", true)
-                s.put("isAudio", true)
-                s.put("isMuxed", true)
-                s.put("isLive", obj.optBoolean("isLive"))
-                parsed.add(0, s)
-                list.appendLine("#HLS manifest")
-                list.appendLine("  url=${hls.take(160)}")
-            }
-            if (dash.isNotEmpty()) {
-                val s = JSONObject()
-                s.put("itag", 0)
-                s.put("url", dash)
-                s.put("mimeType", "application/dash+xml")
-                s.put("qualityLabel", "DASH manifest")
-                s.put("isVideo", true)
-                s.put("isAudio", true)
-                s.put("isMuxed", true)
-                s.put("isLive", obj.optBoolean("isLive"))
-                parsed.add(if (hls.isNotEmpty()) 1 else 0, s)
-                list.appendLine("#DASH manifest")
-                list.appendLine("  url=${dash.take(160)}")
+            val parsed = ExtractDiagnostics.playableStreams(obj)
+            for ((i, s) in parsed.withIndex()) {
+                list.appendLine("#${i + 1} ${ExtractDiagnostics.streamLabel(s)}")
+                list.appendLine("  mime=${s.optString("mimeType")}")
+                list.appendLine("  url=${s.optString("url").take(160)}")
             }
             outFormats.text = list.toString().ifEmpty { json.take(4000) }
             streams = parsed
 
-            val capParsed = mutableListOf<JSONObject>()
-            if (capArr != null) {
-                for (i in 0 until capArr.length()) {
-                    val c = capArr.optJSONObject(i) ?: continue
-                    capParsed.add(c)
-                }
-            }
-            captions = capParsed
+            captions = obj.optJSONArray("captions")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+            } ?: emptyList()
             bindSpinners(qualitySpinner, captionSpinner)
-            btnPlay.isEnabled = parsed.any { it.optString("url").isNotEmpty() }
+            val playable = parsed.any { it.optString("url").isNotEmpty() }
+            btnPlay.isEnabled = playable
+            btnTestStream.isEnabled = playable
         } catch (e: Throwable) {
-            out.text = "Parse error: ${e.message}"
+            out.text = "Parse error (${elapsedMs}ms): ${e.message}"
             outFormats.text = json.take(4000)
             streams = emptyList(); captions = emptyList()
             bindSpinners(qualitySpinner, captionSpinner)
             btnPlay.isEnabled = false
+            btnTestStream.isEnabled = false
         }
     }
 
     private fun bindSpinners(qualitySpinner: Spinner, captionSpinner: Spinner) {
-        val qualityLabels = streams.map { s ->
-            val q = s.optString("qualityLabel").ifEmpty { s.optString("audioQuality").ifEmpty { "audio" } }
-            val mime = s.optString("mimeType").substringBefore(';')
-            val type = when {
-                s.optString("mimeType").contains("mpegURL") -> "HLS"
-                s.optString("mimeType").contains("dash") -> "DASH"
-                s.optBoolean("isMuxed") -> "muxed"
-                s.optBoolean("isVideo") && !s.optBoolean("isAudio") -> "video-only"
-                s.optBoolean("isAudio") && !s.optBoolean("isVideo") -> "audio-only"
-                else -> "stream"
-            }
-            val h = s.optInt("height")
-            val fps = s.optInt("fps")
-            val extra = buildString {
-                if (h > 0) append(" ${h}p")
-                if (fps > 0) append(" ${fps}fps")
-            }
-            "$q [$type] $mime$extra itag=${s.optInt("itag")}" 
+        val qualityLabels = streams.map { ExtractDiagnostics.streamLabel(it) }
+        qualitySpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item,
+            qualityLabels.ifEmpty { listOf("No streams") })
+        if (streams.isNotEmpty()) {
+            qualitySpinner.setSelection(ExtractDiagnostics.preferredStreamIndex(streams))
         }
-        qualitySpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, qualityLabels.ifEmpty { listOf("No streams") })
-        val preferred = streams.indexOfFirst { it.optBoolean("isMuxed") && it.optString("mimeType").contains("mp4") && it.optInt("itag") != 0 }
-            .takeIf { it >= 0 } ?: streams.indexOfFirst { it.optBoolean("isMuxed") && it.optInt("itag") != 0 }
-            .takeIf { it >= 0 } ?: streams.indexOfFirst { it.optString("mimeType").contains("mpegURL") }
-            .takeIf { it >= 0 } ?: 0
-        if (streams.isNotEmpty()) qualitySpinner.setSelection(preferred)
 
         val captionLabels = mutableListOf("No caption")
-        captionLabels.addAll(captions.map { c ->
-            val name = c.optString("name").ifEmpty { c.optString("languageCode") }
-            val auto = if (c.optBoolean("isAuto")) " (auto)" else ""
-            "$name$auto [${c.optString("languageCode")}]"
-        })
+        captionLabels.addAll(ExtractDiagnostics.captionLabels(captions))
         captionSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, captionLabels)
     }
 
@@ -371,6 +349,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         stopAudioOnly()
+        executor.shutdownNow()
         super.onDestroy()
     }
 }

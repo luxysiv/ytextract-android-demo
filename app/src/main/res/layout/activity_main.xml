@@ -62,6 +62,14 @@
             android:enabled="false"
             android:layout_marginTop="8dp" />
 
+        <Button
+            android:id="@+id/btnTestStream"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Test URL (Range / cpn / 403)"
+            android:enabled="false"
+            android:layout_marginTop="8dp" />
+
         <VideoView
             android:id="@+id/videoView"
             android:layout_width="match_parent"
@@ -84,5 +92,21 @@
             android:textIsSelectable="true"
             android:layout_marginTop="12dp"
             android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/btnCopyJson"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Copy raw JSON"
+            android:enabled="false"
+            android:layout_marginTop="8dp" />
+
+        <TextView
+            android:id="@+id/rawJson"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textIsSelectable="true"
+            android:layout_marginTop="8dp"
+            android:textSize="11sp" />
     </LinearLayout>
 </ScrollView>
